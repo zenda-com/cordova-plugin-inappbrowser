@@ -183,6 +183,69 @@ The example above forces the user agent to contain `iPad`. The other option is t
 
 - Navigation history (`back` and `forward` buttons in LocationBar) is not implemented.
 
+## cordova.InAppBrowser.clearBrowserData
+
+Removes everything in-app browser pages have stored on the device: cookies,
+localStorage, IndexedDB, WebSQL and the HTTP cache. Call it when the app user
+logs out, so the next user of the device does not open a page inside the
+previous user's website session.
+
+    cordova.InAppBrowser.clearBrowserData(success, error);
+
+- __success__: called with a result object after the removal has finished, not when it starts. Wait for it before opening a new in-app browser. _(Function, optional)_
+- __error__: called with an error message. _(Function, optional)_
+
+Call it while no in-app browser is open. A page that is still open keeps its
+data in memory and can write it back.
+
+### What is cleared, and what is never touched
+
+| | Android | iOS |
+|---|---|---|
+| Where in-app browser data lives | Its own WebView profile, with a fixed random name (`iab-<uuid>`, constant `BROWSER_PROFILE_NAME`) | `WKWebsiteDataStore.defaultDataStore`, shared with the app's web view |
+| What the clear removes | The whole in-app browser profile: web storage, HTTP cache, cookies | All data of every site, except the app's own origin |
+| The app's own web view (its localStorage, cookies) | Kept. It is on the default profile. | Kept. The app host and `localhost` are skipped by name. |
+| Other apps (Safari, Chrome, Firefox) | Never affected. Every app has its own storage. | Never affected. Every app has its own storage. |
+| Result object | `{ isolated: true, cleared: ['webStorage', 'cache', 'cookies'], awaited: true }` | `{ removed: <number of sites>, kept: [<hosts>] }` |
+
+### Android Quirks
+
+- Every in-app browser window, and every popup it opens, uses one dedicated
+  WebView profile (`androidx.webkit` multi profile). Its name is a random
+  id hardcoded in `InAppBrowser.java` (`BROWSER_PROFILE_NAME`), the same on
+  every install. Do not change it: a new name is a new, empty profile. Cookies
+  and web storage are therefore no longer shared with the app's own WebView.
+  The `clearcache` and `clearsessioncache` options act on this profile too.
+- The first app version with this change starts with an empty profile, so a
+  website login made in an older version is asked for once more.
+- On a WebView without multi profile support the storage stays shared with
+  the app. `clearBrowserData` then removes cookies only and answers
+  `{ isolated: false, cleared: ['cookies'], awaited: true }`.
+- The success callback waits for the WebView to report the removal as done
+  (`WebStorageCompat.deleteBrowsingData`, `androidx.webkit` 1.14). A WebView
+  with profiles but without that feature removes web storage with a call
+  that has no done callback; the result then carries `awaited: false`.
+
+### iOS Quirks
+
+- Windows opened with `invisiblesession=yes` use a private store that is
+  dropped on close. They have nothing to clear.
+- Cookies of the app's own API domain are removed when that domain is not the
+  host of the app's web view, the same as with `clearcache=yes`.
+
+### Supported Platforms
+
+- Android
+- iOS
+
+### Quick Example
+
+    cordova.InAppBrowser.clearBrowserData(function (result) {
+        console.log('in-app browser data cleared', JSON.stringify(result));
+    }, function (message) {
+        console.error(message);
+    });
+
 ## InAppBrowser
 
 The object returned from a call to `cordova.InAppBrowser.open` when the target is set to `'_blank'`.

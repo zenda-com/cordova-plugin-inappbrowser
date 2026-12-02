@@ -179,6 +179,8 @@ public class InAppChromeClient extends WebChromeClient {
                 };
 
         final WebView newWebView = new WebView(view.getContext());
+        // A popup must live in the same profile as the page that opened it.
+        InAppBrowser.applyBrowserProfile(newWebView);
         newWebView.setWebViewClient(webViewClient);
 
         final WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;

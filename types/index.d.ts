@@ -27,6 +27,14 @@ interface InAppBrowser {
      */
     open(url: string, target?: string, options?: string): InAppBrowser;
 
+    /**
+     * Removes everything in-app browser pages stored (cookies, localStorage, IndexedDB, cache).
+     * The app's own web view keeps its data. Call it while no in-app browser is open.
+     * @param success Receives the platform result object, after the removal has finished.
+     * @param error   Receives an error message.
+     */
+    clearBrowserData(success?: (result: InAppBrowserClearResult) => void, error?: (message: string) => void): void;
+
     onloadstart(type: Event): void;
     onloadstop(type: InAppBrowserEvent): void;
     onloaderror(type: InAppBrowserEvent): void;
@@ -105,6 +113,20 @@ interface InAppBrowserEvent extends Event {
     code: number;
     /** the error message, only in the case of loaderror. */
     message: string;
+}
+
+/** Result of cordova.InAppBrowser.clearBrowserData. Fields differ per platform. */
+interface InAppBrowserClearResult {
+    /** Android: true when the in-app browser profile was cleared, false when only cookies could be cleared. */
+    isolated?: boolean;
+    /** Android: what was removed, out of 'webStorage', 'cache' and 'cookies'. */
+    cleared?: string[];
+    /** Android: true when the WebView reported every removal as finished before this callback. */
+    awaited?: boolean;
+    /** iOS: number of sites whose data was removed. */
+    removed?: number;
+    /** iOS: hosts that were skipped (the app's own origin). */
+    kept?: string[];
 }
 
 interface Cordova {

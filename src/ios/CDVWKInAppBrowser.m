@@ -62,6 +62,87 @@ static CDVWKInAppBrowser* instance = nil;
     [self close:nil];
 }
 
+/**
+ Hosts whose web data must survive clearBrowserData: the app's own web view.
+
+ The in-app browser shares WKWebsiteDataStore.defaultDataStore with the app's
+ web view, so the app origin has to be skipped by name.
+
+ @return the host of the app web view (when it can be read) plus "localhost"
+ */
+- (NSSet<NSString*>*)hostsKeptOnClear
+{
+    NSMutableSet<NSString*>* hosts = [NSMutableSet setWithObject:@"localhost"];
+    if ([self.webView isKindOfClass:[WKWebView class]]) {
+        NSString* appHost = ((WKWebView*)self.webView).URL.host;
+        if (appHost.length > 0) {
+            [hosts addObject:[appHost lowercaseString]];
+        }
+    }
+    return hosts;
+}
+
+/**
+ Tells whether a website data record belongs to one of the given hosts.
+ A record is named by its registrable domain ("example.com" for
+ "app.example.com"), so a host matches its own name and its parent domain.
+
+ @param displayName WKWebsiteDataRecord.displayName
+ @param hosts lowercase host names
+ @return YES when the record holds data of one of the hosts
+ */
+- (BOOL)recordNamed:(NSString*)displayName belongsToHosts:(NSSet<NSString*>*)hosts
+{
+    NSString* name = [displayName lowercaseString];
+    if (name.length == 0) {
+        return NO;
+    }
+    for (NSString* host in hosts) {
+        if ([host isEqualToString:name] || [host hasSuffix:[@"." stringByAppendingString:name]]) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+/**
+ Removes everything in-app browser pages stored: cookies, localStorage,
+ IndexedDB, WebSQL, service workers and caches of every site, except the
+ app's own origin. Other apps (Safari, Chrome) keep their own storage and
+ are never affected.
+
+ Result object: removed (number of sites cleared) and kept (hosts skipped).
+ Details: README.md, section "cordova.InAppBrowser.clearBrowserData".
+ */
+- (void)clearBrowserData:(CDVInvokedUrlCommand*)command
+{
+    // 1. The app's own origin is never cleared.
+    NSSet<NSString*>* keptHosts = [self hostsKeptOnClear];
+
+    WKWebsiteDataStore* dataStore = [WKWebsiteDataStore defaultDataStore];
+    NSSet<NSString*>* dataTypes = [WKWebsiteDataStore allWebsiteDataTypes];
+
+    // 2. List every site that has data in the shared store.
+    [dataStore fetchDataRecordsOfTypes:dataTypes completionHandler:^(NSArray<WKWebsiteDataRecord*>* records) {
+        NSMutableArray<WKWebsiteDataRecord*>* recordsToRemove = [NSMutableArray array];
+        for (WKWebsiteDataRecord* record in records) {
+            if (![self recordNamed:record.displayName belongsToHosts:keptHosts]) {
+                [recordsToRemove addObject:record];
+            }
+        }
+
+        // 3. Remove all data of those sites, then report back.
+        [dataStore removeDataOfTypes:dataTypes forDataRecords:recordsToRemove completionHandler:^{
+            NSDictionary* result = @{
+                @"removed": @(recordsToRemove.count),
+                @"kept": [keptHosts allObjects]
+            };
+            CDVPluginResult* pluginResult = [CDVPluginResult resultWithStatus:CDVCommandStatus_OK messageAsDictionary:result];
+            [self.commandDelegate sendPluginResult:pluginResult callbackId:command.callbackId];
+        }];
+    }];
+}
+
 - (void)close:(CDVInvokedUrlCommand*)command
 {
     if (self.inAppBrowserViewController == nil) {

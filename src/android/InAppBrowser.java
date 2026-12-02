@@ -53,6 +53,7 @@ import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
+import android.webkit.WebStorage;
 import android.webkit.WebView;
 import android.webkit.DownloadListener;
 import android.webkit.WebViewClient;
@@ -62,6 +63,12 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.RelativeLayout;
 import android.widget.TextView;
+
+import androidx.webkit.Profile;
+import androidx.webkit.ProfileStore;
+import androidx.webkit.WebStorageCompat;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
 
 import org.apache.cordova.CallbackContext;
 import org.apache.cordova.Config;
@@ -108,6 +115,15 @@ import android.os.Looper;
 
 @SuppressLint("SetJavaScriptEnabled")
 public class InAppBrowser extends CordovaPlugin {
+
+    // In-app browser pages keep their web data (cookies, localStorage,
+    // IndexedDB, cache) in this WebView profile, apart from the app's own
+    // WebView, so clearBrowserData() can wipe it without touching the app.
+    // The name is a fixed random id, not a readable word.
+    // Details: README.md, section "cordova.InAppBrowser.clearBrowserData".
+    private static final String BROWSER_PROFILE_PREFIX = "iab-";
+    private static final String BROWSER_PROFILE_UUID = "1e7e568d-6b77-48c8-8b57-d31776f0d451";
+    private static final String BROWSER_PROFILE_NAME = BROWSER_PROFILE_PREFIX + BROWSER_PROFILE_UUID;
 
     private static final String NULL = "null";
     protected static final String LOG_TAG = "InAppBrowser";
@@ -366,6 +382,9 @@ public class InAppBrowser extends CordovaPlugin {
             pluginResult.setKeepCallback(true);
             this.callbackContext.sendPluginResult(pluginResult);
         }
+        else if (action.equals("clearBrowserData")) {
+            clearBrowserData(callbackContext);
+        }
         else {
             return false;
         }
@@ -549,6 +568,171 @@ public class InAppBrowser extends CordovaPlugin {
             chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, targetIntents.toArray(new Parcelable[] {}));
             this.cordova.getActivity().startActivity(chooser);
         }
+    }
+
+    /**
+     * Tells whether this WebView version can keep in-app browser data in its
+     * own profile.
+     *
+     * @return true when the multi profile feature is available
+     */
+    static boolean isBrowserProfileSupported() {
+        try {
+            return WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
+     * Moves a new in-app browser WebView to the in-app browser profile.
+     * Must run before the WebView is used for anything else. On a WebView
+     * without multi profile support the WebView stays on the default profile.
+     *
+     * @param webView a WebView that has not loaded or run anything yet
+     */
+    static void applyBrowserProfile(WebView webView) {
+        if (!isBrowserProfileSupported()) {
+            return;
+        }
+        try {
+            WebViewCompat.setProfile(webView, BROWSER_PROFILE_NAME);
+        } catch (Exception e) {
+            LOG.e(LOG_TAG, "Could not set the in-app browser profile: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Gives the cookie manager of the storage the in-app browser uses: the
+     * in-app browser profile, or the default one when profiles are not
+     * supported.
+     *
+     * @return the cookie manager for in-app browser pages
+     */
+    static CookieManager getBrowserCookieManager() {
+        if (isBrowserProfileSupported()) {
+            try {
+                return ProfileStore.getInstance().getOrCreateProfile(BROWSER_PROFILE_NAME).getCookieManager();
+            } catch (Exception e) {
+                LOG.e(LOG_TAG, "Could not get the in-app browser profile: " + e.getMessage());
+            }
+        }
+        return CookieManager.getInstance();
+    }
+
+    /**
+     * Removes everything in-app browser pages stored: cookies, localStorage,
+     * IndexedDB, WebSQL and the HTTP cache. Only the in-app browser profile is
+     * touched, so the app's own WebView keeps its data.
+     *
+     * The success callback is sent only after the WebView reports the removal
+     * as finished (result field "awaited" is true). An older WebView cannot
+     * report that for web storage; there "awaited" is false.
+     *
+     * Result object: isolated (true when the in-app browser profile was
+     * cleared), cleared (the list of what was removed) and awaited.
+     *
+     * @param callbackContext receives the result object, or an error message
+     */
+    private void clearBrowserData(final CallbackContext callbackContext) {
+        final Context context = this.cordova.getActivity();
+        this.cordova.getActivity().runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    final org.json.JSONArray cleared = new org.json.JSONArray();
+
+                    // 1. Without profile support the storage is shared with the
+                    //    app's own WebView. Web storage cannot be removed there
+                    //    without wiping the app, so only cookies are cleared
+                    //    (same reach as the clearcache option).
+                    if (!isBrowserProfileSupported()) {
+                        clearBrowserCookies(CookieManager.getInstance(), cleared, false, true, callbackContext);
+                        return;
+                    }
+
+                    final Profile profile = ProfileStore.getInstance().getOrCreateProfile(BROWSER_PROFILE_NAME);
+                    final WebStorage webStorage = profile.getWebStorage();
+
+                    // 2. Current WebView: one call removes web storage, cache
+                    //    and cookies of the profile and tells when it is done.
+                    if (isDeleteBrowsingDataSupported()) {
+                        WebStorageCompat.deleteBrowsingData(webStorage, new Runnable() {
+                            @Override
+                            public void run() {
+                                cleared.put("webStorage");
+                                cleared.put("cache");
+                                // Cookies again: also waits for the flush to disk.
+                                clearBrowserCookies(profile.getCookieManager(), cleared, true, true, callbackContext);
+                            }
+                        });
+                        return;
+                    }
+
+                    // 3. Older WebView: localStorage, IndexedDB, WebSQL and file
+                    //    systems of every site. This call has no done callback.
+                    webStorage.deleteAllData();
+                    cleared.put("webStorage");
+
+                    // 4. HTTP cache of the profile. clearCache needs a WebView
+                    //    that belongs to the profile.
+                    WebView cacheView = new WebView(context);
+                    applyBrowserProfile(cacheView);
+                    cacheView.clearCache(true);
+                    cacheView.destroy();
+                    cleared.put("cache");
+
+                    // 5. Cookies of the profile, then report back.
+                    clearBrowserCookies(profile.getCookieManager(), cleared, true, false, callbackContext);
+                } catch (Exception e) {
+                    LOG.e(LOG_TAG, "clearBrowserData failed: " + e.getMessage());
+                    callbackContext.error("clearBrowserData failed: " + e.getMessage());
+                }
+            }
+        });
+    }
+
+    /**
+     * Tells whether this WebView version can remove all browsing data of a
+     * profile and report when the removal is finished.
+     *
+     * @return true when WebStorageCompat.deleteBrowsingData is available
+     */
+    private static boolean isDeleteBrowsingDataSupported() {
+        try {
+            return WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
+     * Last step of clearBrowserData: removes all cookies of a cookie manager,
+     * writes the removal to disk and sends the result to JavaScript.
+     *
+     * @param cookieManager the cookie manager to empty
+     * @param cleared what was removed so far; "cookies" is added
+     * @param isolated true when the in-app browser profile was cleared
+     * @param awaited true when every removal was reported as finished
+     * @param callbackContext receives the result object
+     */
+    private void clearBrowserCookies(final CookieManager cookieManager, final org.json.JSONArray cleared,
+            final boolean isolated, final boolean awaited, final CallbackContext callbackContext) {
+        cookieManager.removeAllCookies(new ValueCallback<Boolean>() {
+            @Override
+            public void onReceiveValue(Boolean value) {
+                cookieManager.flush();
+                JSONObject result = new JSONObject();
+                try {
+                    cleared.put("cookies");
+                    result.put("isolated", isolated);
+                    result.put("cleared", cleared);
+                    result.put("awaited", awaited);
+                } catch (JSONException ignored) {
+                }
+                callbackContext.success(result);
+            }
+        });
     }
 
     /**
@@ -960,6 +1144,7 @@ public class InAppBrowser extends CordovaPlugin {
 
                 // WebView
                 inAppWebView = new WebView(cordova.getActivity());
+                applyBrowserProfile(inAppWebView);
                 inAppWebView.setLayoutParams(new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
                 inAppWebView.setId(Integer.valueOf(6));
                 // File Chooser Implemented ChromeClient
@@ -1111,13 +1296,13 @@ public class InAppBrowser extends CordovaPlugin {
                 settings.setDomStorageEnabled(true);
 
                 if (clearAllCache) {
-                    CookieManager.getInstance().removeAllCookie();
+                    getBrowserCookieManager().removeAllCookie();
                 } else if (clearSessionCache) {
-                    CookieManager.getInstance().removeSessionCookie();
+                    getBrowserCookieManager().removeSessionCookie();
                 }
 
                 // Enable Thirdparty Cookies
-                CookieManager.getInstance().setAcceptThirdPartyCookies(inAppWebView,true);
+                getBrowserCookieManager().setAcceptThirdPartyCookies(inAppWebView,true);
 
                 inAppWebView.loadUrl(url);
                 inAppWebView.setId(Integer.valueOf(6));
@@ -1548,7 +1733,7 @@ public class InAppBrowser extends CordovaPlugin {
             injectDeferredObject("window.webkit={messageHandlers:{cordova_iab:cordova_iab}}", null);
 
             // CB-10395 InAppBrowser's WebView not storing cookies reliable to local device storage
-            CookieManager.getInstance().flush();
+            getBrowserCookieManager().flush();
 
             // https://issues.apache.org/jira/browse/CB-11248
             view.clearFocus();
@@ -1766,7 +1951,7 @@ public class InAppBrowser extends CordovaPlugin {
                 // 2. Normal download (existing behaviour)
                 DownloadManager.Request request = new DownloadManager.Request(Uri.parse(url));
                 request.setMimeType(mimeType);
-                String cookies = android.webkit.CookieManager.getInstance().getCookie(url);
+                String cookies = getBrowserCookieManager().getCookie(url);
                 request.addRequestHeader("cookie", cookies);
                 request.addRequestHeader("User-Agent", userAgent);
                 request.setDescription("Downloading file...");

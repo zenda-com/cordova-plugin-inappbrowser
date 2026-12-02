@@ -40,6 +40,9 @@
         <js-module src="www/inappbrowser.js" name="inappbrowser">
             <clobbers target="cordova.InAppBrowser.open" />
         </js-module>
+        <js-module src="www/clearbrowserdata.js" name="clearbrowserdata">
+            <clobbers target="cordova.InAppBrowser.clearBrowserData" />
+        </js-module>
         <config-file target="res/xml/config.xml" parent="/*">
             <feature name="InAppBrowser">
                 <param name="android-package" value="org.apache.cordova.inappbrowser.InAppBrowser"/>
@@ -49,6 +52,9 @@
         <source-file src="src/android/InAppBrowser.java" target-dir="src/org/apache/cordova/inappbrowser" />
         <source-file src="src/android/InAppBrowserDialog.java" target-dir="src/org/apache/cordova/inappbrowser" />
         <source-file src="src/android/InAppChromeClient.java" target-dir="src/org/apache/cordova/inappbrowser" />
+
+        <!-- WebView profiles: in-app browser storage apart from the app's own WebView -->
+        <framework src="androidx.webkit:webkit:1.14.0" />
 
         <!-- drawable src/android/resources -->
         <resource-file src="src/android/res/drawable-hdpi/ic_action_next_item.png" target="res/drawable-hdpi/ic_action_next_item.png" />
@@ -72,6 +78,9 @@
     <platform name="ios">
         <js-module src="www/inappbrowser.js" name="inappbrowser">
             <clobbers target="cordova.InAppBrowser.open" />
+        </js-module>
+        <js-module src="www/clearbrowserdata.js" name="clearbrowserdata">
+            <clobbers target="cordova.InAppBrowser.clearBrowserData" />
         </js-module>
         <config-file target="config.xml" parent="/*">
             <feature name="InAppBrowser">
